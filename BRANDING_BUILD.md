@@ -3,17 +3,20 @@
 本 fork 把上游 rdgen「网页表单 → rdgen 服务器生成加密 zip → 工作流解密」的链路，替换为
 「私有品牌仓库 `htcnokia/rdgen-branding` → CI 只读检出 → 校验并导出参数 → 编译」。
 所有品牌参数（服务器地址、中继地址、公钥、名称、主题色、`custom_.txt` 设置）与素材（logo、ico）
-只存在于**私有仓库**；公开仓库 `htcnokia/rdgen` 只保存工作流与 Secrets（部署私钥）。
+以及**编译产物（exe/msi）**都只存在于**私有仓库**；公开仓库 `htcnokia/rdgen` 只保存工作流与 Secrets
+（只读部署私钥 + 仅用于发布 Release 的细粒度 PAT），不上传任何客户端 Artifact，也不创建公开 Release。
 
 ```
 htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 ├── branding.json   构建参数                      ├── .github/workflows/generator-windows.yml
 ├── assets/icon.png / icon.ico / logo.png         ├── .github/workflows/third-party-RustDeskTempTopMostWindow.yml
 ├── assets/privacy.png (可选)                     ├── .github/workflows/validate-branding.yml
-└── keys/id_ed25519.pub  服务端公钥               ├── .github/actions/load-branding/action.yml
-        ▲                                        └── .github/scripts/load_branding.py (+ 单元测试)
-        │ 只读部署密钥（公钥存在品牌仓库 Deploy keys）
-        └── Secret: BRANDING_REPO_DEPLOY_KEY ────────────────┘
+├── keys/id_ed25519.pub  服务端公钥               ├── .github/actions/load-branding/action.yml
+└── Releases/build-*    exe/msi/SHA256SUMS        └── .github/scripts/load_branding.py (+ 单元测试)
+        ▲                        ▲
+        │ 只读部署密钥            │ 细粒度 PAT (Contents: read/write，仅此仓库)
+        │ (Deploy keys)          │
+        └── Secret: BRANDING_REPO_DEPLOY_KEY ─────┴── Secret: BRANDING_RELEASE_TOKEN
 ```
 
 ## 1. 触发方式
@@ -30,7 +33,7 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 | `version` | 是 | `1.5.5` | RustDesk 源码 tag（签出 `refs/tags/<version>`）；填 `master` 则构建默认分支 |
 | `app_version` | 否 | 空 | 覆盖写入 `Cargo.toml` 的应用版本号（如 `1.5.5+build7`），空则用 tag 自身版本 |
 | `branding_ref` | 是 | `main` | 品牌仓库的分支/tag/commit，用于可复现构建（可固定到某个 commit SHA） |
-| `release_tag` | 否 | 空 | 非空时创建该 tag 的 GitHub Release 并上传产物 |
+| `release_tag` | 否 | 空 | 在**私有品牌仓库**创建该 tag 的 Release 并上传产物；留空时自动生成 `build-<version>-<run_number>` |
 
 `validate-branding.yml` 的输入：`branding_ref`（默认 `main`）。
 
@@ -56,18 +59,24 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 `build-for-windows-flutter` 最后三步：
 
 - **Package outputs and checksums**：收集 `./dist/<filename>.exe`（自解压便携版）与 `./dist/<filename>.msi`，生成 `SHA256SUMS.txt` 并打印。
-- **Upload client artifacts**：上传 Artifact `rustdesk-windows-x64-<filename>-<version>`（保留 14 天），内容为 `dist/*`（exe、msi、`SHA256SUMS.txt`）。
-- **Publish GitHub Release (optional)**：当 `release_tag` 非空时用 `gh release create/upload` 把 `dist/*` 挂到该 tag 的 Release（已存在则覆盖上传）。
+- **Require private release token**：若 Secret `BRANDING_RELEASE_TOKEN` 未配置，立即报错终止，避免编译完成后才失败。
+- **Publish client to private branding repository Release**：用 `gh release create/upload`（`GH_TOKEN` 为该 PAT）把 `dist/*` 发布到 `htcnokia/rdgen-branding` 的 Release；tag 为 `release_tag`，留空时自动用 `build-<version>-<run_number>`；同名 tag 已存在则 `--clobber` 覆盖上传。
 
-下载位置：该次运行页面底部 **Artifacts**，或 `https://github.com/htcnokia/rdgen/releases`（设置了 `release_tag` 时）。
+下载位置：`https://github.com/htcnokia/rdgen-branding/releases`（需登录有该私有仓库访问权限的账号；匿名访问返回 404）。
+公开仓库 `htcnokia/rdgen` 不再上传客户端 Artifact，也不创建 Release；job 权限已降为 `contents: read`。
 未配置签名服务时产物未签名，Windows SmartScreen 会提示未知发布者；`<filename>.exe` 内部包装的宿主 exe 名为 `<appname>.exe`。
+
+> 说明：工作流内部用于 job 间传递的 `bridge-artifact` 与 `topmostwindow-artifacts` 仍存在于公开运行记录中，
+> 但它们不含 exe/msi 安装包或品牌配置；若将来启用 `assets/privacy.png`，建议把这两个中间 Artifact 的
+> `retention-days` 设为 1 天以缩短暴露窗口。
 
 ### 已验证的实跑结果
 
 - 预检：Actions 运行 `Validate Branding (main)`（run 51539204422）ubuntu、windows 两个 job 全部成功，仓库为 public 时日志中未出现服务器地址与公钥明文。
 - 构建：`Custom Windows Client Generator (1.5.5)`（run 51539479430，`branding_ref=main`，无签名 Secrets）**success**；
-  Artifact `rustdesk-windows-x64-nanolink-1.5.5`（51,453,887 bytes）包含 `nanolink.exe`（25,912,320 bytes，PE32+）、`nanolink.msi`（26,421,303 bytes，OLE/CFB）、`SHA256SUMS.txt`，两项 SHA256 与本地复算一致；
+  产物包含 `nanolink.exe`（25,912,320 bytes，PE32+）、`nanolink.msi`（26,421,303 bytes，OLE/CFB）、`SHA256SUMS.txt`，两项 SHA256 与本地复算一致；
   exe 内嵌 `NanoLink` 字符串、MSI 内嵌 `NanoLink` / `NanoLink Technologies`；日志中服务器地址、公钥、`custom` 均以 `***` 呈现。
+- 产物已归档到私有仓库 Release `htcnokia/rdgen-branding` 的 `build-1.5.5-1`（3 个资产）；匿名访问该 Release API 与资产下载链接均返回 404，认证访问返回 200。
 - 首次运行因 vcpkg 与 Rust 缓存为空耗时约 51 分钟（vcpkg 约 14 分钟、Rust 编译约 19 分钟），缓存保存成功后再次运行会明显缩短。
 
 ## 4. 私有仓库访问配置
@@ -76,7 +85,8 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 | --- | --- | --- |
 | `htcnokia/rdgen-branding` → Settings → Deploy keys | 部署公钥 | 标题 `rdgen-ci-readonly (htcnokia/rdgen Actions)`，**不勾选 Write access**（只读）；已添加并验证 |
 | `htcnokia/rdgen` → Settings → Secrets and variables → Actions | `BRANDING_REPO_DEPLOY_KEY` | 上述部署密钥的**私钥**（OpenSSH ed25519 私钥全文），仅工作流可读 |
-| `htcnokia/rdgen` → Actions → General | Workflow permissions | 默认只读即可；`build-for-windows-flutter` 仅在 job 级声明 `contents: write` 以支持可选 Release |
+| `htcnokia/rdgen` → Settings → Secrets and variables → Actions | `BRANDING_RELEASE_TOKEN` | **细粒度 PAT**（Settings → Developer settings → Personal access tokens → Fine-grained tokens）：仅选仓库 `htcnokia/rdgen-branding`，权限仅 `Contents: Read and write`，无过期或设置轮换提醒；用于 `gh release` 发布私有 Release |
+| `htcnokia/rdgen` → Actions → General | Workflow permissions | 默认只读即可；`build-for-windows-flutter` 在 job 级声明 `contents: read` |
 
 工作流侧写法（`actions/checkout@v7` 原生支持 `ssh-key`）：
 
@@ -94,6 +104,7 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 安全性说明：
 
 - 部署密钥只对 `rdgen-branding` 一个仓库有**只读**权限，权限远小于 PAT；不占用账号级 token，也不会随 fork 同步泄露。
+- SSH 部署密钥不能调用 GitHub Releases REST API，因此发布产物单独使用 `BRANDING_RELEASE_TOKEN`（细粒度 PAT，仅 `rdgen-branding` 的 `Contents: read/write`）；该 PAT 不参与品牌仓库检出，且作用范围与该只读密钥分离。
 - 检出后不保留凭据（`persist-credentials: false`），后续步骤的 `git` 操作不会携带该密钥。
 - 公开仓库日志可见：`load-branding` 在输出任何内容之前对 `key`、`server`、`relayServer`、`apiServer`、`custom`、`updatePublicKey` 执行 `::add-mask::`，并且脚本本身从不打印这些值；Step Summary 只包含应用名、素材尺寸/哈希等非敏感信息。
 - 所有进入 `sed`/shell 的字段（主机名、端口、公钥、URL、颜色、`compname`）都经过严格字符白名单校验；`custom` 只允许字符串值；校验失败直接中止任务。

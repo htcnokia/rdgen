@@ -8,8 +8,10 @@ If you would like to host the generator yourself, see [here](setup.md)
 This fork builds the Windows client directly on GitHub Actions from a private branding repository
 (`htcnokia/rdgen-branding`: `branding.json`, `assets/icon.png|icon.ico|logo.png`, `keys/id_ed25519.pub`),
 read with a read-only deploy key stored in the `BRANDING_REPO_DEPLOY_KEY` repository secret. No rdgen web
-server or encrypted zip is involved. See [BRANDING_BUILD.md](BRANDING_BUILD.md) for triggers, inputs,
-build steps, artifact outputs and secret configuration.
+server or encrypted zip is involved. Built exe/msi installers are published only as Releases in the
+private branding repository (using a fine-grained PAT in `BRANDING_RELEASE_TOKEN`), never as public
+artifacts or releases. See [BRANDING_BUILD.md](BRANDING_BUILD.md) for triggers, inputs, build steps,
+output locations and secret configuration.
 
 ## rustdesk api server integration
 

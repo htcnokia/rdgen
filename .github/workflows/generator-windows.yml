@@ -19,7 +19,7 @@ on:
         default: 'main'
         type: string
       release_tag:
-        description: 'optional: create a GitHub Release with this tag and attach the built exe/msi'
+        description: 'tag for the Release in the private branding repository (auto-generated when empty)'
         required: false
         default: ''
         type: string
@@ -74,7 +74,9 @@ jobs:
     needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     permissions:
-      contents: write # only used by the optional "Publish GitHub Release" step
+      contents: read # releases are published to the private branding repo with BRANDING_RELEASE_TOKEN
+    env:
+      BRANDING_RELEASE_TOKEN: ${{ secrets.BRANDING_RELEASE_TOKEN }}
     strategy:
       fail-fast: false
       matrix:
@@ -826,28 +828,29 @@ jobs:
           (cd ./dist && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
           ls -la ./dist
 
-      - name: Upload client artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: rustdesk-windows-x64-${{ env.filename }}-${{ inputs.version }}
-          path: ./dist/*
-          if-no-files-found: error
-          retention-days: 14
+      - name: Require private release token
+        if: env.BRANDING_RELEASE_TOKEN == ''
+        shell: bash
+        run: |
+          echo "::error::Secret BRANDING_RELEASE_TOKEN is not set; configure a fine-grained PAT with Contents:read/write on ${{ env.BRANDING_REPOSITORY }} to publish the client privately."
+          exit 1
 
-      - name: Publish GitHub Release (optional)
-        if: ${{ inputs.release_tag != '' }}
+      - name: Publish client to private branding repository Release
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          RELEASE_TAG: ${{ inputs.release_tag }}
+          GH_TOKEN: ${{ env.BRANDING_RELEASE_TOKEN }}
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag }}
         run: |
           set -euo pipefail
-          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" ./dist/* --repo "${{ github.repository }}" --clobber
+          RELEASE_TAG="${RELEASE_TAG_INPUT}"
+          if [ -z "$RELEASE_TAG" ]; then
+            RELEASE_TAG="build-${{ inputs.version }}-${{ github.run_number }}"
+          fi
+          if gh release view "$RELEASE_TAG" --repo "${{ env.BRANDING_REPOSITORY }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" ./dist/* --repo "${{ env.BRANDING_REPOSITORY }}" --clobber
           else
             gh release create "$RELEASE_TAG" ./dist/* \
-              --repo "${{ github.repository }}" \
-              --target "${{ github.sha }}" \
+              --repo "${{ env.BRANDING_REPOSITORY }}" \
               --title "${{ env.appname }} ${{ inputs.version }}" \
               --notes "Custom ${{ env.appname }} client built from RustDesk ${{ inputs.version }} with branding ref ${{ inputs.branding_ref }} (unsigned unless SIGN_BASE_URL / SIGN_API_KEY are configured)."
           fi
