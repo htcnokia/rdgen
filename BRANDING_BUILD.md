@@ -20,7 +20,7 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 
 | 工作流 | 触发 | 用途 | 耗时 |
 | --- | --- | --- | --- |
-| `generator-windows.yml`（Custom Windows Client Generator） | `workflow_dispatch` | 编译 Windows x64 客户端（exe + msi） | 约 25–35 分钟 |
+| `generator-windows.yml`（Custom Windows Client Generator） | `workflow_dispatch` | 编译 Windows x64 客户端（exe + msi） | 冷缓存约 50 分钟；缓存命中约 25–35 分钟 |
 | `validate-branding.yml`（Validate Branding） | `workflow_dispatch` | 预检：在 ubuntu 与 windows 运行器上验证部署密钥可读私有仓库、`branding.json`/素材/公钥合法、加载脚本单元测试通过 | 约 1 分钟 |
 
 `generator-windows.yml` 的输入：
@@ -61,6 +61,14 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 
 下载位置：该次运行页面底部 **Artifacts**，或 `https://github.com/htcnokia/rdgen/releases`（设置了 `release_tag` 时）。
 未配置签名服务时产物未签名，Windows SmartScreen 会提示未知发布者；`<filename>.exe` 内部包装的宿主 exe 名为 `<appname>.exe`。
+
+### 已验证的实跑结果
+
+- 预检：Actions 运行 `Validate Branding (main)`（run 51539204422）ubuntu、windows 两个 job 全部成功，仓库为 public 时日志中未出现服务器地址与公钥明文。
+- 构建：`Custom Windows Client Generator (1.5.5)`（run 51539479430，`branding_ref=main`，无签名 Secrets）**success**；
+  Artifact `rustdesk-windows-x64-nanolink-1.5.5`（51,453,887 bytes）包含 `nanolink.exe`（25,912,320 bytes，PE32+）、`nanolink.msi`（26,421,303 bytes，OLE/CFB）、`SHA256SUMS.txt`，两项 SHA256 与本地复算一致；
+  exe 内嵌 `NanoLink` 字符串、MSI 内嵌 `NanoLink` / `NanoLink Technologies`；日志中服务器地址、公钥、`custom` 均以 `***` 呈现。
+- 首次运行因 vcpkg 与 Rust 缓存为空耗时约 51 分钟（vcpkg 约 14 分钟、Rust 编译约 19 分钟），缓存保存成功后再次运行会明显缩短。
 
 ## 4. 私有仓库访问配置
 
