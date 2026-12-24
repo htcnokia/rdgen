@@ -119,6 +119,7 @@ jobs:
           sparse-checkout: |
             .github/actions/load-branding/
             .github/scripts/
+            .github/patches/
           sparse-checkout-cone-mode: false
 
       - name: Checkout private branding repository
@@ -156,7 +157,7 @@ jobs:
         if: ${{ env.update_public_key != '' }}
         shell: bash
         run: |
-          curl -sSL -o allow_custom_update.py https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allow_custom_update.py
+          cp "$GITHUB_WORKSPACE/rdgen-ci/.github/patches/allow_custom_update.py" ./allow_custom_update.py
           python3 allow_custom_update.py \
             --rustdesk-root . \
             --update-url "${{ env.downloadLink}}/api/version/latest" \
@@ -335,18 +336,18 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/allowCustom.py -OutFile allowCustom.py
+            Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE\rdgen-ci\.github\patches\allowCustom.py" -Destination .\allowCustom.py -Force
             python allowCustom.py
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/forcePresetPassword.py -OutFile forcePresetPassword.py
+            Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE\rdgen-ci\.github\patches\forcePresetPassword.py" -Destination .\forcePresetPassword.py -Force
             python forcePresetPassword.py
             # Remove Setup Server Tip
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/removeSetupServerTip.diff -OutFile removeSetupServerTip.diff
+            Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE\rdgen-ci\.github\patches\removeSetupServerTip.diff" -Destination .\removeSetupServerTip.diff -Force
             git apply removeSetupServerTip.diff
 
       - name: apply theme colors
         shell: pwsh
         run: |
-          Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/themeColors.py -OutFile themeColors.py
+          Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE\rdgen-ci\.github\patches\themeColors.py" -Destination .\themeColors.py -Force
           python themeColors.py
 
       - name: Patch remote printer port to spool file
@@ -561,7 +562,7 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri https://raw.githubusercontent.com/bryangerlach/rdgen/refs/heads/master/.github/patches/xoffline.py -OutFile xoffline.py
+            Copy-Item -LiteralPath "$env:GITHUB_WORKSPACE\rdgen-ci\.github\patches\xoffline.py" -Destination .\xoffline.py -Force
             python xoffline.py
 
       - name: removeNewVersionNotif
