@@ -1,0 +1,80 @@
+name: Validate Branding
+run-name: Validate Branding (${{ inputs.branding_ref }})
+
+# Fast (~1 min) pre-flight for the private branding repo: proves that the
+# BRANDING_REPO_DEPLOY_KEY secret can read htcnokia/rdgen-branding on both
+# Linux and Windows runners, and that branding.json + assets + keys pass the
+# same validation the real Windows build runs. Use it before a 30 minute build.
+on:
+  workflow_dispatch:
+    inputs:
+      branding_ref:
+        description: 'branch, tag or commit of the private branding repo (htcnokia/rdgen-branding) to validate'
+        required: true
+        default: 'main'
+        type: string
+  workflow_call:
+    inputs:
+      branding_ref:
+        description: 'branch, tag or commit of the private branding repo to validate'
+        required: false
+        default: 'main'
+        type: string
+
+env:
+  # Private repository holding branding.json, assets/ and keys/ (read with the BRANDING_REPO_DEPLOY_KEY secret)
+  BRANDING_REPOSITORY: 'htcnokia/rdgen-branding'
+
+jobs:
+  validate-linux:
+    name: Validate branding (ubuntu)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout generator tooling (load-branding action and scripts)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout private branding repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BRANDING_REPOSITORY }}
+          ref: ${{ inputs.branding_ref }}
+          ssh-key: ${{ secrets.BRANDING_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          path: branding
+
+      - name: Load branding configuration
+        uses: ./.github/actions/load-branding
+        with:
+          branding_dir: branding
+
+      - name: Run load-branding unit tests
+        run: python3 .github/scripts/test_load_branding.py
+
+  validate-windows:
+    name: Validate branding (windows)
+    runs-on: windows-2022
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout generator tooling (load-branding action and scripts)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Checkout private branding repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BRANDING_REPOSITORY }}
+          ref: ${{ inputs.branding_ref }}
+          ssh-key: ${{ secrets.BRANDING_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          path: branding
+
+      - name: Load branding configuration
+        uses: ./.github/actions/load-branding
+        with:
+          branding_dir: branding

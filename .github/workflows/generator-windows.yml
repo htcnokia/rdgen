@@ -1,20 +1,25 @@
 name: Custom Windows Client Generator
-run-name: Custom Windows Client Generator
-on: 
+run-name: Custom Windows Client Generator (${{ inputs.version }})
+on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'version to buld'
+        description: 'RustDesk git tag to build (e.g. 1.5.5), or "master"'
         required: true
-        default: ''
-        type: string
-      zip_url:
-        description: 'url to zip of json'
-        required: true
-        default: ''
+        default: '1.5.5'
         type: string
       app_version:
         description: 'custom app version string (overrides build version)'
+        required: false
+        default: ''
+        type: string
+      branding_ref:
+        description: 'branch, tag or commit of the private branding repo (htcnokia/rdgen-branding) to build with'
+        required: true
+        default: 'main'
+        type: string
+      release_tag:
+        description: 'optional: create a GitHub Release with this tag and attach the built exe/msi'
         required: false
         default: ''
         type: string
@@ -31,37 +36,30 @@ env:
   ANDROID_FLUTTER_VERSION: "3.24.5" 
   # for arm64 linux because official Dart SDK does not work
   FLUTTER_ELINUX_VERSION: "3.16.9"
-  TAG_NAME: "${{ inputs.upload-tag }}"
   VCPKG_BINARY_SOURCES: "clear"
   # vcpkg version: 2024.07.12
   VCPKG_COMMIT_ID: "9e593bb18ea69cc5095e012465dcd675a822ed0d"
   ARMV7_VCPKG_COMMIT_ID: "6f29f12e82a8293156836ad81cc9bf5af41fe836"
   VERSION: "${{ inputs.version }}"
   NDK_VERSION: "r28c"
-  #signing keys env variable checks
-  ANDROID_SIGNING_KEY: "${{ secrets.ANDROID_SIGNING_KEY }}"
-  MACOS_P12_BASE64: "${{ secrets.MACOS_P12_BASE64 }}"
   UPLOAD_ARTIFACT: 'true'
+  # Private repository holding branding.json, assets/ and keys/ (read with the BRANDING_REPO_DEPLOY_KEY secret)
+  BRANDING_REPOSITORY: 'htcnokia/rdgen-branding'
+  # Optional code-signing service (same secrets as upstream rdgen). Left empty -> artifacts stay unsigned.
   SIGN_BASE_URL: "${{ secrets.SIGN_BASE_URL }}"
-  STATUS_URL: "${{ secrets.GENURL }}/updategh"
 
 
 jobs:
-  setup:
-    uses: ./.github/workflows/fetch-encrypted-secrets.yml
-    with:
-      zip_url_json: ${{ inputs.zip_url }}
-
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
     with:
       version: ${{ inputs.version }}
 
   build-RustDeskTempTopMostWindow:
-    needs: setup
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       rustdesk-version: ${{ inputs.version }}
+      branding-ref: ${{ inputs.branding_ref }}
       upload-artifact: true
       target: windows-2022
       configuration: Release
@@ -73,8 +71,10 @@ jobs:
 
   build-for-windows-flutter:
     name: Build Windows
-    needs: [build-RustDeskTempTopMostWindow, generate-bridge, setup]
+    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
+    permissions:
+      contents: write # only used by the optional "Publish GitHub Release" step
     strategy:
       fail-fast: false
       matrix:
@@ -91,45 +91,9 @@ jobs:
             }
           # - { target: aarch64-pc-windows-msvc, os: windows-2022, arch: aarch64 }
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v7
-        
-      - uses: actions/download-artifact@v8
-        with:
-          name: encrypted-secrets-zip
-
-      - name: Load Secrets
-        uses: ./.github/actions/decrypt-secrets
-        with:
-          zip_password: ${{ secrets.ZIP_PASSWORD }}
-
-      - name: Finalize and Cleanup zip/json
-        if: always() # Run even if previous steps fail
-        continue-on-error: true
-        uses: fjogeleit/http-request-action@v2
-        with:
-          url: "${{ secrets.GENURL }}/cleanzip"
-          method: 'POST'
-          customHeaders: '{"Content-Type": "application/json"}'
-          data: '{"uuid": "${{ env.uuid }}"}'
-
-      - name: Export GitHub Actions cache environment variables
-        uses: actions/github-script@v9
-        with:
-          script: |
-            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
-            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
-      
-      - name: Set rdgen value
-        if: ${{ env.rdgen == 'true' }}
-        run: |
-          echo "STATUS_URL=${{ secrets.GENURL }}/updategh" >> $env:GITHUB_ENV
-
-      - name: Set rdgen value
-        if: ${{ env.rdgen == 'false' }}
-        run: |
-          echo "STATUS_URL=${{ env.apiServer }}/api/updategh" >> $env:GITHUB_ENV
-
+      # The workspace root is replaced twice below (RustDesk sources, then rdgen tooling,
+      # then branding), so the upstream order (rdgen first, RustDesk second) is inverted:
+      # a later checkout deletes everything previously checked out at the same path.
       - name: Checkout source code
         if: ${{ env.VERSION != 'master' }}
         uses: actions/checkout@v7
@@ -145,6 +109,37 @@ jobs:
           repository: rustdesk/rustdesk
           submodules: recursive
 
+      - name: Checkout generator tooling (load-branding action and scripts)
+        uses: actions/checkout@v7
+        with:
+          path: rdgen-ci
+          persist-credentials: false
+          sparse-checkout: |
+            .github/actions/load-branding/
+            .github/scripts/
+          sparse-checkout-cone-mode: false
+
+      - name: Checkout private branding repository
+        uses: actions/checkout@v7
+        with:
+          repository: ${{ env.BRANDING_REPOSITORY }}
+          ref: ${{ inputs.branding_ref }}
+          ssh-key: ${{ secrets.BRANDING_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          path: branding
+
+      - name: Load branding configuration
+        id: branding
+        uses: ./rdgen-ci/.github/actions/load-branding
+        with:
+          branding_dir: branding
+
+      - name: Export GitHub Actions cache environment variables
+        uses: actions/github-script@v9
+        with:
+          script: |
+            core.exportVariable('ACTIONS_CACHE_URL', process.env.ACTIONS_CACHE_URL || '');
+            core.exportVariable('ACTIONS_RUNTIME_TOKEN', process.env.ACTIONS_RUNTIME_TOKEN || '');
       - name: Set custom app version
         continue-on-error: true
         if: ${{ inputs.app_version != '' }}
@@ -501,7 +496,10 @@ jobs:
           retry_wait_seconds: 15
           shell: pwsh
           command: |
-            Invoke-WebRequest -Uri ${{ env.iconlink_url }}/get_png?filename=${{ env.iconlink_file }}"&"uuid=${{ env.iconlink_uuid }} -OutFile ./res/iconx.png 
+            # Icon source comes from the private branding repo checkout (branding/assets/icon.png)
+            $iconSrc = "${{ env.branding_assets_dir }}/icon.png"
+            if (-not (Test-Path $iconSrc)) { throw "Branding icon not found: $iconSrc" }
+            Copy-Item -Force $iconSrc ./res/iconx.png
             mv ./res/icon.ico ./res/icon.ico.bak
             mv ./res/icon.png ./res/icon.png.bak
             mv ./res/tray-icon.ico ./res/tray-icon.ico.bak
@@ -520,8 +518,14 @@ jobs:
             mv ./res/64x64.png ./res/64x64.png.bak
             mv ./res/128x128.png ./res/128x128.png.bak
             mv ./res/128x128@2x.png ./res/128x128@2x.png.bak
-            # every size Windows asks for at 100-200% scaling, so it never rescales on the fly
-            magick ./res/icon.png -define icon:auto-resize=256,128,96,64,48,40,32,24,20,16 ./res/icon.ico
+            # Prefer the multi-size icon.ico shipped in the branding repo; otherwise build
+            # every size Windows asks for at 100-200% scaling so it never rescales on the fly
+            if ("${{ env.branding_icon_ico }}" -eq "true") {
+              Copy-Item -Force "${{ env.branding_assets_dir }}/icon.ico" ./res/icon.ico
+              Write-Host "Using icon.ico from the branding repo"
+            } else {
+              magick ./res/icon.png -define icon:auto-resize=256,128,96,64,48,40,32,24,20,16 ./res/icon.ico
+            }
             # the tray decodes the largest entry of this file, so keep it a single 32x32 like upstream
             # (a 256 entry here is shrunk to 16-24 px by the shell and comes out jagged)
             magick ./res/icon.png -resize 32x32 ./res/tray-icon.ico
@@ -592,8 +596,8 @@ jobs:
       - name: Checkout printer-adapter crate
         uses: actions/checkout@v7
         with:
-          repository: bryangerlach/rdgen
-          ref: master
+          repository: ${{ github.repository }}
+          ref: ${{ github.sha }}
           path: ./temp-repo
 
       - name: Move printer-adapter into place
@@ -660,15 +664,12 @@ jobs:
 
       - name: logo stuff
         if: ${{ env.logolink_url != 'false' }}
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 5
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: pwsh
-          continue_on_error: true
-          command: |
-            Invoke-WebRequest -Uri ${{ env.logolink_url }}/get_png?filename=${{ env.logolink_file }}"&"uuid=${{ env.logolink_uuid }} -OutFile ./rustdesk/data/flutter_assets/assets/logo.png
+        shell: pwsh
+        run: |
+          # Logo comes from the private branding repo checkout (branding/assets/logo.png)
+          $logoSrc = "${{ env.branding_assets_dir }}/logo.png"
+          if (-not (Test-Path $logoSrc)) { throw "Branding logo not found: $logoSrc" }
+          Copy-Item -Force $logoSrc ./rustdesk/data/flutter_assets/assets/logo.png
 
       - name: find Runner.res
         # Windows: find Runner.res (compiled from ./flutter/windows/runner/Runner.rc), copy to ./Runner.res
@@ -804,37 +805,49 @@ jobs:
         run: |
           mv ./SignOutput/rustdesk.msi "./SignOutput/${{ env.filename }}.msi" || echo "rustdesk"
 
-      - name: send file to rdgen server
-        if: ${{ env.rdgen == 'true' }}
-        uses: nick-fields/retry@v4
-        with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" -F "uuid=${{ env.uuid }}" ${{ secrets.GENURL }}/save_custom_client || true
+      - name: Package outputs and checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p ./dist
+          exe="./SignOutput/${{ env.filename }}.exe"
+          msi="./SignOutput/${{ env.filename }}.msi"
+          if [ ! -f "$exe" ]; then
+            echo "::error::portable exe not found: $exe"
+            ls -la ./SignOutput || true
+            exit 1
+          fi
+          cp "$exe" ./dist/
+          if [ -f "$msi" ]; then
+            cp "$msi" ./dist/
+          else
+            echo "::warning::msi not found: $msi (MSI build failed - exe only)"
+          fi
+          (cd ./dist && sha256sum ./* > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          ls -la ./dist
 
-      - name: send file to api server
-        if: ${{ env.rdgen == 'false' }}
-        uses: nick-fields/retry@v4
+      - name: Upload client artifacts
+        uses: actions/upload-artifact@v7
         with:
-          timeout_minutes: 10
-          max_attempts: 3
-          retry_wait_seconds: 15
-          shell: bash
-          command: |
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.exe" ${{ env.apiServer }}/api/save_custom_client
-            curl -i -X POST -H "Content-Type: multipart/form-data" -H "Authorization: Bearer ${{ env.token }}" -F "file=@./SignOutput/${{ env.filename }}.msi" ${{ env.apiServer }}/api/save_custom_client || true
+          name: rustdesk-windows-x64-${{ env.filename }}-${{ inputs.version }}
+          path: ./dist/*
+          if-no-files-found: error
+          retention-days: 14
 
-  cleanup:
-    needs: [build-for-windows-flutter]
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    if: always()
-    steps:
-      - name: Delete secrets artifact
-        uses: geekyeggo/delete-artifact@v6
-        with:
-          name: encrypted-secrets-zip
+      - name: Publish GitHub Release (optional)
+        if: ${{ inputs.release_tag != '' }}
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          if gh release view "$RELEASE_TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" ./dist/* --repo "${{ github.repository }}" --clobber
+          else
+            gh release create "$RELEASE_TAG" ./dist/* \
+              --repo "${{ github.repository }}" \
+              --target "${{ github.sha }}" \
+              --title "${{ env.appname }} ${{ inputs.version }}" \
+              --notes "Custom ${{ env.appname }} client built from RustDesk ${{ inputs.version }} with branding ref ${{ inputs.branding_ref }} (unsigned unless SIGN_BASE_URL / SIGN_API_KEY are configured)."
+          fi

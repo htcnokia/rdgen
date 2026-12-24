@@ -7,6 +7,10 @@ on:
             description: 'RustDesk version, used to select a compatible privacy DLL'
             type: string
             default: ''
+        branding_ref:
+            description: 'branch, tag or commit of the private branding repo (htcnokia/rdgen-branding)'
+            type: string
+            default: 'main'
         upload-artifact:
           type: boolean
           default: true
@@ -33,6 +37,8 @@ on:
 
 env:
   project_path: WindowInjection/WindowInjection.vcxproj
+  # Private repository holding branding.json, assets/ and keys/ (read with the BRANDING_REPO_DEPLOY_KEY secret)
+  BRANDING_REPOSITORY: 'htcnokia/rdgen-branding'
 
 jobs:
   build-RustDeskTempTopMostWindow:
@@ -48,24 +54,19 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v7
 
-      - uses: actions/download-artifact@v8
+      - name: Checkout private branding repository
+        uses: actions/checkout@v7
         with:
-          name: encrypted-secrets-zip
+          repository: ${{ env.BRANDING_REPOSITORY }}
+          ref: ${{ inputs.branding_ref }}
+          ssh-key: ${{ secrets.BRANDING_REPO_DEPLOY_KEY }}
+          persist-credentials: false
+          path: branding
 
-      - name: Load Secrets
-        uses: ./.github/actions/decrypt-secrets
+      - name: Load branding configuration
+        uses: ./.github/actions/load-branding
         with:
-          zip_password: ${{ secrets.ZIP_PASSWORD }}
-
-      - name: Finalize and Cleanup zip/json
-        if: always() # Run even if previous steps fail
-        continue-on-error: true
-        uses: fjogeleit/http-request-action@v2
-        with:
-          url: "${{ secrets.GENURL }}/cleanzip"
-          method: 'POST'
-          customHeaders: '{"Content-Type": "application/json"}'
-          data: '{"uuid": "${{ env.uuid }}"}'
+          branding_dir: branding
 
       - name: Download the source code
         run: |
@@ -82,14 +83,17 @@ jobs:
             cd RustDeskTempTopMostWindow
             git checkout ecd8d6a139eee76845ea66423fb739af450fda90
             if ($LASTEXITCODE -ne 0) { throw "Failed to checkout privacy DLL source" }
-            if ($env:privacylink_url-ne "false") {
-              Invoke-WebRequest -Uri ${{ env.privacylink_url }}/get_png?filename=${{ env.privacylink_file }}"&"uuid=${{ env.privacylink_uuid }} -OutFile privacy.png
+            if ($env:privacylink_url -ne "false") {
+              # optional custom privacy screen background from the private branding repo
+              Copy-Item -Force "$env:branding_assets_dir/privacy.png" privacy.png
+              if ($LASTEXITCODE -ne 0) { throw "Failed to copy privacy.png from the branding repository" }
               python "$env:GITHUB_WORKSPACE/.github/patches/privacyScreen.py"
               if ($LASTEXITCODE -ne 0) { throw "Failed to convert privacy image" }
               rm ./WindowInjection/img.cpp
               mv img.cpp ./WindowInjection/img.cpp
             }
             msbuild ${{ env.project_path }} -p:Configuration=${{ inputs.configuration }} -p:Platform=${{ inputs.platform }} /p:TargetVersion=${{ inputs.target_version }}
+            if ($LASTEXITCODE -ne 0) { throw "MSBuild failed" }
 
       - name: Archive build artifacts
         uses: actions/upload-artifact@v7

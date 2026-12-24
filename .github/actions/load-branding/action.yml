@@ -1,0 +1,43 @@
+name: 'Load Branding'
+description: >-
+  Validate the private branding repository checkout (branding.json, logo, ico and
+  RustDesk server public key) and export the rdgen build variables to GITHUB_ENV.
+  Values that are interpolated into shell commands are masked before anything is
+  printed, because htcnokia/rdgen is a public repository.
+
+inputs:
+  branding_dir:
+    description: 'Path of the checked-out branding repository, relative to the workspace'
+    required: false
+    default: 'branding'
+
+outputs:
+  appname:
+    description: 'Sanitised application name used for binaries and installers'
+    value: ${{ steps.load.outputs.appname }}
+  filename:
+    description: 'Output file name prefix (<filename>.exe / <filename>.msi)'
+    value: ${{ steps.load.outputs.filename }}
+  icon_ico:
+    description: '"true" when the branding repo ships a ready-made icon.ico'
+    value: ${{ steps.load.outputs.icon_ico }}
+  assets_dir:
+    description: 'Absolute path of the branding assets directory on the runner'
+    value: ${{ steps.load.outputs.assets_dir }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Validate branding and export build variables
+      id: load
+      shell: bash
+      env:
+        BRANDING_DIR: ${{ inputs.branding_dir }}
+        PYTHONUTF8: "1"
+        PYTHONIOENCODING: "utf-8"
+      run: |
+        set -euo pipefail
+        PY=python
+        command -v "$PY" >/dev/null 2>&1 || PY=python3
+        command -v "$PY" >/dev/null 2>&1 || { echo "::error::python interpreter not found"; exit 1; }
+        "$PY" "${{ github.action_path }}/../../scripts/load_branding.py"
