@@ -59,7 +59,7 @@ jobs:
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       rustdesk-version: ${{ inputs.version }}
-      branding-ref: ${{ inputs.branding_ref }}
+      branding_ref: ${{ inputs.branding_ref }}
       upload-artifact: true
       target: windows-2022
       configuration: Release
