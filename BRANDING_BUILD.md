@@ -142,3 +142,31 @@ BRANDING_DIR=/path/to/rdgen-branding python .github/scripts/load_branding.py   #
 `.github/actions/decrypt-secrets` 仍被它们引用。若要迁移到品牌仓库，可在其各构建 job 中按第 2 节的方式替换
 `setup`/`decrypt-secrets` 步骤，并复用 `load-branding`（变量名与上游一致），再把 `get_png` 远程取图改为读取
 `${{ env.branding_assets_dir }}`。
+
+## 8. 防止误点 Sync fork 覆盖定制
+
+本 fork 相对上游 `bryangerlach/rdgen` 有 5 个独有提交（9 个文件）。GitHub 的 **Sync fork → Update branch**
+本身是合并（有冲突时会提示创建 PR 解决，不会静默丢弃提交），但一旦在冲突处理中选错上游版本，或使用
+`gh repo sync --force` / `git reset --hard upstream/master`，就会丢失本 fork 的 CI 定制。
+
+因此已对 `master` 启用分支保护（API 已验证生效）：
+
+| 设置 | 值 | 作用 |
+| --- | --- | --- |
+| `lock_branch` | `true` | 分支只读、不可删除；**默认禁止从上游 fork 同步**（`allow_fork_syncing: false`），即 Sync fork 不可用 |
+| `allow_force_pushes` | `false` | 禁止强制推送 |
+| `allow_deletions` | `false` | 禁止删除分支 |
+| `enforce_admins` | `false` | 仓库管理员可绕过保护推送自己的 CI 更新（无需频繁解锁） |
+
+如需吸收上游更新，请**不要点 Sync fork**，改用可回滚的本地合并：
+
+```bash
+git fetch upstream
+git checkout -b sync-upstream-backup   # 先留一份当前定制的备份分支
+git checkout master
+git merge upstream/master              # 有冲突时保留本 fork 的 .github/workflows 与 load-branding 改动
+```
+
+兜底恢复：本 fork 的 9 个定制文件已快照到私有品牌仓库 `htcnokia/rdgen-branding/ci-backup/rdgen/`，
+恢复命令见 `ci-backup/README.md`。从备份恢复时只需新建分支、覆盖文件、提 PR 合并回 `master`，
+Secrets（`BRANDING_REPO_DEPLOY_KEY`、`BRANDING_RELEASE_TOKEN`）与 deploy key 均不受影响。
