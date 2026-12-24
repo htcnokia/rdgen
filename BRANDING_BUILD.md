@@ -145,7 +145,7 @@ BRANDING_DIR=/path/to/rdgen-branding python .github/scripts/load_branding.py   #
 
 ## 8. 防止误点 Sync fork 覆盖定制
 
-本 fork 相对上游 `bryangerlach/rdgen` 有 5 个独有提交（9 个文件）。GitHub 的 **Sync fork → Update branch**
+本 fork 相对上游 `bryangerlach/rdgen` 有 7 个独有提交（9 个文件）。GitHub 的 **Sync fork → Update branch**
 本身是合并（有冲突时会提示创建 PR 解决，不会静默丢弃提交），但一旦在冲突处理中选错上游版本，或使用
 `gh repo sync --force` / `git reset --hard upstream/master`，就会丢失本 fork 的 CI 定制。
 
@@ -158,22 +158,40 @@ BRANDING_DIR=/path/to/rdgen-branding python .github/scripts/load_branding.py   #
 | `allow_deletions` | `false` | 禁止删除分支 |
 | `enforce_admins` | `false` | 仓库管理员可绕过保护推送自己的 CI 更新（无需频繁解锁） |
 
+### 双分支模型：上游基线与定制层分离
+
+| 分支 | 角色 | 保护 |
+| --- | --- | --- |
+| `master`（默认分支） | 承载本 fork 的品牌 CI 定制，Actions 均在此运行 | 锁定、禁止 fork syncing / 强推 / 删除；管理员可绕过推送 |
+| `upstream-mirror` | 上游 `bryangerlach/rdgen:master` 的纯镜像，当前指向 `4178073` | 禁止强推 / 删除，允许快进更新 |
+
+**不切换默认分支**的原因：GitHub 的 Sync fork 跟随「fork 默认分支 ↔ 上游默认分支」，若把默认分支改为
+不同名分支，同步映射会变得不确定；保留 `master` 为默认分支并锁定，既彻底禁用 Sync fork，又让现有
+Actions 触发、PR 目标与文档保持不变。
+
 ### 吸收上游 bug 修复与新功能
 
-锁定分支只阻止“直接覆盖”，**不阻止主动合并上游**。上游 66 个文件中本 fork 只改动 9 个（5 个纯新增，
-4 个修改：`generator-windows.yml` 228 行、`third-party-RustDeskTempTopMostWindow.yml` 38 行、
-`docker-build.yml` 3 行、`README.md` 10 行），其余 62 个文件可直接吸收。
+上游 66 个文件中本 fork 只改动 9 个（5 个纯新增，4 个修改：`generator-windows.yml` 228 行、
+`third-party-RustDeskTempTopMostWindow.yml` 38 行、`docker-build.yml` 3 行、`README.md` 10 行），
+其余 62 个文件可直接吸收。
 
-推荐流程（不解锁、有 diff 可审查、可随时回退）：
+**第 1 步：快进上游镜像（零冲突）**
 
 ```bash
-# 首次执行一次
-git remote add upstream https://github.com/bryangerlach/rdgen.git
-
+git remote add upstream https://github.com/bryangerlach/rdgen.git   # 首次执行一次
 git fetch upstream
-git log --oneline master..upstream/master       # 先看上游有哪些修复/新功能
+git fetch origin
+git checkout upstream-mirror
+git merge --ff-only upstream/master
+git push origin upstream-mirror
+```
+
+**第 2 步：把上游更新合入定制分支（有 diff 可审查、可回退）**
+
+```bash
+git log --oneline master..upstream-mirror        # 先看上游有哪些修复/新功能
 git checkout -b sync-upstream-$(date +%Y%m%d)   # 从当前 master 拉出同步分支
-git merge upstream/master                       # 或逐条 cherry-pick 需要的提交
+git merge upstream-mirror                        # 或 cherry-pick 需要的提交
 # 解决冲突（原则见下）
 git push origin sync-upstream-$(date +%Y%m%d)
 # 在 GitHub 上开 PR 到 master，审查 diff 后合并（管理员可绕过锁定合并）
@@ -188,7 +206,7 @@ git push origin sync-upstream-$(date +%Y%m%d)
 3. **上游改了 `generator-windows.yml` 的编译逻辑**（如 RustDesk 版本升级、补丁修复）：**不要简单选
    “保留我方版本”**，否则会丢掉上游的 bug 修复。应以合并后的上游文件为基线，把本 fork 的差异重新套上：
    先签出 RustDesk 源码 → 稀疏签出 `rdgen-ci/` 与品牌仓库 → `load-branding` → 本地图标/logo →
-   私有 Release 发布（详见 `git diff upstream/master master -- .github/workflows/generator-windows.yml`）。
+   私有 Release 发布（详见 `git diff upstream-mirror master -- .github/workflows/generator-windows.yml`）。
 
 合入后验证顺序：`Validate Branding`（约 1 分钟）→ `Custom Windows Client Generator` 完整构建 →
 确认产物仍发布到 `htcnokia/rdgen-branding` 的 Release、日志无敏感值泄露。
