@@ -158,14 +158,40 @@ BRANDING_DIR=/path/to/rdgen-branding python .github/scripts/load_branding.py   #
 | `allow_deletions` | `false` | 禁止删除分支 |
 | `enforce_admins` | `false` | 仓库管理员可绕过保护推送自己的 CI 更新（无需频繁解锁） |
 
-如需吸收上游更新，请**不要点 Sync fork**，改用可回滚的本地合并：
+### 吸收上游 bug 修复与新功能
+
+锁定分支只阻止“直接覆盖”，**不阻止主动合并上游**。上游 66 个文件中本 fork 只改动 9 个（5 个纯新增，
+4 个修改：`generator-windows.yml` 228 行、`third-party-RustDeskTempTopMostWindow.yml` 38 行、
+`docker-build.yml` 3 行、`README.md` 10 行），其余 62 个文件可直接吸收。
+
+推荐流程（不解锁、有 diff 可审查、可随时回退）：
 
 ```bash
+# 首次执行一次
+git remote add upstream https://github.com/bryangerlach/rdgen.git
+
 git fetch upstream
-git checkout -b sync-upstream-backup   # 先留一份当前定制的备份分支
-git checkout master
-git merge upstream/master              # 有冲突时保留本 fork 的 .github/workflows 与 load-branding 改动
+git log --oneline master..upstream/master       # 先看上游有哪些修复/新功能
+git checkout -b sync-upstream-$(date +%Y%m%d)   # 从当前 master 拉出同步分支
+git merge upstream/master                       # 或逐条 cherry-pick 需要的提交
+# 解决冲突（原则见下）
+git push origin sync-upstream-$(date +%Y%m%d)
+# 在 GitHub 上开 PR 到 master，审查 diff 后合并（管理员可绕过锁定合并）
 ```
+
+冲突处理原则：
+
+1. **上游改了 62 个未改动文件**（RustDesk 补丁、Linux/macOS/Android 工作流、rdgenerator 代码等）：
+   正常合入即可，与定制互不干扰。
+2. **上游改了 `README.md` / `docker-build.yml`**：通常手工合并上游新增段落，保留本 fork 的指引行与
+   `PUBLISH_DOCKER` 跳过条件。
+3. **上游改了 `generator-windows.yml` 的编译逻辑**（如 RustDesk 版本升级、补丁修复）：**不要简单选
+   “保留我方版本”**，否则会丢掉上游的 bug 修复。应以合并后的上游文件为基线，把本 fork 的差异重新套上：
+   先签出 RustDesk 源码 → 稀疏签出 `rdgen-ci/` 与品牌仓库 → `load-branding` → 本地图标/logo →
+   私有 Release 发布（详见 `git diff upstream/master master -- .github/workflows/generator-windows.yml`）。
+
+合入后验证顺序：`Validate Branding`（约 1 分钟）→ `Custom Windows Client Generator` 完整构建 →
+确认产物仍发布到 `htcnokia/rdgen-branding` 的 Release、日志无敏感值泄露。
 
 兜底恢复：本 fork 的 9 个定制文件已快照到私有品牌仓库 `htcnokia/rdgen-branding/ci-backup/rdgen/`，
 恢复命令见 `ci-backup/README.md`。从备份恢复时只需新建分支、覆盖文件、提 PR 合并回 `master`，
