@@ -1,0 +1,125 @@
+# 基于私有品牌仓库的 GitHub Actions 构建（Windows 客户端）
+
+本 fork 把上游 rdgen「网页表单 → rdgen 服务器生成加密 zip → 工作流解密」的链路，替换为
+「私有品牌仓库 `htcnokia/rdgen-branding` → CI 只读检出 → 校验并导出参数 → 编译」。
+所有品牌参数（服务器地址、中继地址、公钥、名称、主题色、`custom_.txt` 设置）与素材（logo、ico）
+只存在于**私有仓库**；公开仓库 `htcnokia/rdgen` 只保存工作流与 Secrets（部署私钥）。
+
+```
+htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
+├── branding.json   构建参数                      ├── .github/workflows/generator-windows.yml
+├── assets/icon.png / icon.ico / logo.png         ├── .github/workflows/third-party-RustDeskTempTopMostWindow.yml
+├── assets/privacy.png (可选)                     ├── .github/workflows/validate-branding.yml
+└── keys/id_ed25519.pub  服务端公钥               ├── .github/actions/load-branding/action.yml
+        ▲                                        └── .github/scripts/load_branding.py (+ 单元测试)
+        │ 只读部署密钥（公钥存在品牌仓库 Deploy keys）
+        └── Secret: BRANDING_REPO_DEPLOY_KEY ────────────────┘
+```
+
+## 1. 触发方式
+
+| 工作流 | 触发 | 用途 | 耗时 |
+| --- | --- | --- | --- |
+| `generator-windows.yml`（Custom Windows Client Generator） | `workflow_dispatch` | 编译 Windows x64 客户端（exe + msi） | 约 25–35 分钟 |
+| `validate-branding.yml`（Validate Branding） | `workflow_dispatch` | 预检：在 ubuntu 与 windows 运行器上验证部署密钥可读私有仓库、`branding.json`/素材/公钥合法、加载脚本单元测试通过 | 约 1 分钟 |
+
+`generator-windows.yml` 的输入：
+
+| 输入 | 必填 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `version` | 是 | `1.5.5` | RustDesk 源码 tag（签出 `refs/tags/<version>`）；填 `master` 则构建默认分支 |
+| `app_version` | 否 | 空 | 覆盖写入 `Cargo.toml` 的应用版本号（如 `1.5.5+build7`），空则用 tag 自身版本 |
+| `branding_ref` | 是 | `main` | 品牌仓库的分支/tag/commit，用于可复现构建（可固定到某个 commit SHA） |
+| `release_tag` | 否 | 空 | 非空时创建该 tag 的 GitHub Release 并上传产物 |
+
+`validate-branding.yml` 的输入：`branding_ref`（默认 `main`）。
+
+## 2. 构建步骤（`generator-windows.yml`）
+
+1. **`generate-bridge`**（复用 `bridge.yml`，ubuntu）：签出 RustDesk 源码，生成 flutter-rust-bridge 绑定并上传 `bridge-artifact`。
+2. **`build-RustDeskTempTopMostWindow`**（复用 `third-party-RustDeskTempTopMostWindow.yml`，windows-2022）：
+   检出品牌仓库 → `load-branding` → 编译 `WindowInjection.dll`（仅当品牌仓库提供 `assets/privacy.png` 时替换隐私屏背景）→ 上传 `topmostwindow-artifacts`。
+3. **`build-for-windows-flutter`**（windows-2022，x64）：
+   1. 签出 `rustdesk/rustdesk` 指定 tag（含 `libs/hbb_common` 子模块）；
+   2. 稀疏签出本仓库的 `.github/actions/load-branding/` 与 `.github/scripts/` 到 `rdgen-ci/`；
+   3. 用 Secret `BRANDING_REPO_DEPLOY_KEY`（部署私钥）把 `htcnokia/rdgen-branding` 检出到 `branding/`，`persist-credentials: false`；
+   4. 运行 `./rdgen-ci/.github/actions/load-branding`：校验并导出 `appname`、`filename`、`server`、`serverPort`、`relayServer`、`apiServer`、`key`、`custom`、`urlLink`、`downloadLink`、`theme*`、各资源开关等变量到 `GITHUB_ENV`（变量名与上游 rdgen 完全一致，后续步骤未改动逻辑）；
+   5. 应用补丁：自定义 app 名/公司名/URL、写入服务器地址/端口/公钥（`libs/hbb_common/src/config.rs`）、`allowCustom`/强制预设密码/移除 Setup Server 提示/主题色/打印机后台处理补丁、替换 Flutter 图标与 logo；
+   6. 安装 LLVM/Flutter/unzip/ImageMagick/vcpkg 依赖，替换 RustDesk 定制 Flutter 引擎，编译 RustDesk，放置 `printer-adapter`；
+   7. 组装自解压便携版 exe → 构建 MSI → 可选代码签名（配置了 `SIGN_BASE_URL`/`SIGN_API_KEY` 时）→ 重命名为 `<filename>.exe` / `<filename>.msi`。
+
+> 与上游的差异：上游先检出 rdgen 再检出 RustDesk（两次都落在工作区根目录，后一次会清空前一次），
+> 本工作流改为先检出 RustDesk，再把工具脚本放到 `rdgen-ci/`、品牌仓库放到 `branding/`，互不覆盖。
+
+## 3. 产物输出
+
+`build-for-windows-flutter` 最后三步：
+
+- **Package outputs and checksums**：收集 `./dist/<filename>.exe`（自解压便携版）与 `./dist/<filename>.msi`，生成 `SHA256SUMS.txt` 并打印。
+- **Upload client artifacts**：上传 Artifact `rustdesk-windows-x64-<filename>-<version>`（保留 14 天），内容为 `dist/*`（exe、msi、`SHA256SUMS.txt`）。
+- **Publish GitHub Release (optional)**：当 `release_tag` 非空时用 `gh release create/upload` 把 `dist/*` 挂到该 tag 的 Release（已存在则覆盖上传）。
+
+下载位置：该次运行页面底部 **Artifacts**，或 `https://github.com/htcnokia/rdgen/releases`（设置了 `release_tag` 时）。
+未配置签名服务时产物未签名，Windows SmartScreen 会提示未知发布者；`<filename>.exe` 内部包装的宿主 exe 名为 `<appname>.exe`。
+
+## 4. 私有仓库访问配置
+
+| 位置 | 配置项 | 值/说明 |
+| --- | --- | --- |
+| `htcnokia/rdgen-branding` → Settings → Deploy keys | 部署公钥 | 标题 `rdgen-ci-readonly (htcnokia/rdgen Actions)`，**不勾选 Write access**（只读）；已添加并验证 |
+| `htcnokia/rdgen` → Settings → Secrets and variables → Actions | `BRANDING_REPO_DEPLOY_KEY` | 上述部署密钥的**私钥**（OpenSSH ed25519 私钥全文），仅工作流可读 |
+| `htcnokia/rdgen` → Actions → General | Workflow permissions | 默认只读即可；`build-for-windows-flutter` 仅在 job 级声明 `contents: write` 以支持可选 Release |
+
+工作流侧写法（`actions/checkout@v7` 原生支持 `ssh-key`）：
+
+```yaml
+- name: Checkout private branding repository
+  uses: actions/checkout@v7
+  with:
+    repository: htcnokia/rdgen-branding
+    ref: ${{ inputs.branding_ref }}
+    ssh-key: ${{ secrets.BRANDING_REPO_DEPLOY_KEY }}
+    persist-credentials: false
+    path: branding
+```
+
+安全性说明：
+
+- 部署密钥只对 `rdgen-branding` 一个仓库有**只读**权限，权限远小于 PAT；不占用账号级 token，也不会随 fork 同步泄露。
+- 检出后不保留凭据（`persist-credentials: false`），后续步骤的 `git` 操作不会携带该密钥。
+- 公开仓库日志可见：`load-branding` 在输出任何内容之前对 `key`、`server`、`relayServer`、`apiServer`、`custom`、`updatePublicKey` 执行 `::add-mask::`，并且脚本本身从不打印这些值；Step Summary 只包含应用名、素材尺寸/哈希等非敏感信息。
+- 所有进入 `sed`/shell 的字段（主机名、端口、公钥、URL、颜色、`compname`）都经过严格字符白名单校验；`custom` 只允许字符串值；校验失败直接中止任务。
+- 品牌仓库改动不会自动触发 `htcnokia/rdgen` 的构建，需要在 Actions 中手动触发 `validate-branding` / `generator-windows`，避免私有内容通过构建日志被探测。
+
+### 其他 Secrets（可选，沿用上游）
+
+| Secret | 用途 |
+| --- | --- |
+| `SIGN_BASE_URL` / `SIGN_API_KEY` | 代码签名服务（`<SIGN_BASE_URL>/sign/`）。未配置时跳过签名，产物为未签名版本 |
+
+上游 rdgen 服务器相关 Secrets（`GENURL`、`ZIP_PASSWORD`、`token` 等）在本工作流中**已不再使用**。
+
+## 5. 品牌仓库字段与素材要求
+
+详见 `htcnokia/rdgen-branding` 仓库的 `README.md`。要点：
+
+- `branding.json`：`appname`（ASCII）、`filename`（ASCII）、`server`、`serverPort`（默认 21116）、`relayServer`（写入 `custom.txt` 的 `override-settings["relay-server"]`）、`apiServer`（默认 `<server>:21114`）、`urlLink`、`downloadLink`、`compname`、`updatePublicKey`、`flags`、`theme`、`custom`。
+- `keys/id_ed25519.pub`：RustDesk 服务端公钥，单行 44 字符 base64（32 字节 ed25519），优先级高于 `branding.json.key`。
+- `assets/icon.png`：正方形 PNG（128–4096 px，推荐 256/512）；`assets/icon.ico`：可选，提供时直接使用，缺省由 ImageMagick 从 `icon.png` 生成多尺寸 ico；`assets/logo.png`：客户端内 logo（64–4096 px）；`assets/privacy.png`：可选。
+
+当前仓库中的值为**占位示例**（品牌 `NanoLink`、`*.example.com`、演示 ed25519 公钥），上线前替换为真实值即可，工作流无需再改。
+
+## 6. 本地校验
+
+```bash
+python .github/scripts/test_load_branding.py          # 27 个用例：正向导出、缺字段/非法值/坏素材拒绝、GITHUB_ENV 输出与脱敏
+BRANDING_DIR=/path/to/rdgen-branding python .github/scripts/load_branding.py   # 对真实品牌目录试跑
+```
+
+## 7. 其他平台工作流状态
+
+`generator-linux.yml`、`generator-macos.yml`、`generator-android.yml`、`generator-windows-x86.yml`、`sh-generator-windows.yml`
+保留上游「rdgen 服务器 + 加密 zip（`zip_url` 输入）」方式，未在本 fork 中改造；`fetch-encrypted-secrets.yml` 与
+`.github/actions/decrypt-secrets` 仍被它们引用。若要迁移到品牌仓库，可在其各构建 job 中按第 2 节的方式替换
+`setup`/`decrypt-secrets` 步骤，并复用 `load-branding`（变量名与上游一致），再把 `get_png` 远程取图改为读取
+`${{ env.branding_assets_dir }}`。

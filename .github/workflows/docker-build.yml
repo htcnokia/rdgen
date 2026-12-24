@@ -10,6 +10,9 @@ on:
 
 jobs:
   build:
+    # Docker Hub publishing is only wired up on the upstream repository. Forks skip it
+    # (set the PUBLISH_DOCKER repository variable to "true" to opt in).
+    if: github.repository == 'bryangerlach/rdgen' || vars.PUBLISH_DOCKER == 'true'
     runs-on: ubuntu-latest
     steps:
       - name: set docker image tag
