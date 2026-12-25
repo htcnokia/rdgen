@@ -6,10 +6,12 @@ in the Authorization header and never printed. The script checks, in order:
 
 1. the token can see the private branding repository (GET /repos/{repo});
 2. the token can list Releases there (GET /repos/{repo}/releases);
-3. the token can write repository contents (create + delete a throwaway branch
-   under refs/heads/ci-token-probe-*), which is the permission the Releases
-   API requires ("Contents: Read and write" for fine-grained PATs, "repo"
-   scope for classic PATs).
+3. the token can create and delete a draft Release (POST /repos/{repo}/releases
+   with draft=true), which is the exact "Contents: write" permission the
+   production publish step needs. Draft releases are not public and do not
+   create a tag; the probe draft is deleted immediately. A branch/ref probe is
+   intentionally avoided because creating refs can additionally require
+   "Workflows: write" for repositories containing workflow files.
 
 Exit code 0 = ready to publish, 1 = misconfigured (with an actionable message).
 Stdlib only so it runs on any ubuntu runner without setup steps.
@@ -196,32 +198,25 @@ def main(env=None, http=api_request, out=print) -> int:
         return 1
     _emit("Release read access: OK", out)
 
-    # 3. Write probe on a throwaway branch (Releases API needs Contents write)
-    status, headers, body = http(
-        "GET", f"{API}/repos/{repo}/git/ref/heads/{default_branch}", token
-    )
-    if status != 200:
-        _emit(
-            f"::error::Reading ref heads/{default_branch} returned HTTP {status} "
-            f"({_message(body)}){_hint_headers(headers)}.",
-            out,
-        )
-        return 1
-    sha = str(_json(body).get("object", {}).get("sha") or "")
-    if not sha:
-        _emit(f"::error::Could not read the head commit SHA of {default_branch}.", out)
-        return 1
-
-    probe = f"ci-token-probe-{run_hint}"
+    # 3. Write probe: create and delete a draft Release (needs Contents: write).
+    # This mirrors the production gh release create call exactly and avoids the
+    # extra Workflows permission that ref creation can demand.
+    probe_tag = f"ci-token-probe-{run_hint}"
     status, headers, body = http(
         "POST",
-        f"{API}/repos/{repo}/git/refs",
+        f"{API}/repos/{repo}/releases",
         token,
-        {"ref": f"refs/heads/{probe}", "sha": sha},
+        {
+            "tag_name": probe_tag,
+            "name": "CI token permission probe",
+            "body": "Temporary draft created by rdgen validate workflow; safe to delete.",
+            "draft": True,
+            "prerelease": False,
+        },
     )
     if status == 401:
         _emit(
-            f"::error::Write probe returned HTTP 401 ({_message(body) or 'Bad credentials'}).",
+            f"::error::Draft Release probe returned HTTP 401 ({_message(body) or 'Bad credentials'}).",
             out,
         )
         return 1
@@ -233,33 +228,44 @@ def main(env=None, http=api_request, out=print) -> int:
             )
         else:
             fix = (
-                "The fine-grained PAT is read-only on this repository. Edit the token: "
-                "Repository permissions -> Contents -> Read and write. The Releases API "
-                "requires Contents write."
+                "The fine-grained PAT can read this repository but cannot write: its "
+                "Contents permission is still read-only (or no access). Edit the token at "
+                "Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens: "
+                "Repository permissions -> Contents -> Read and write -> Save/Update. If you "
+                "regenerated the token, also update the BRANDING_RELEASE_TOKEN secret with the "
+                "new token value."
             )
         _emit(
-            f"::error::Writing to {repo} was rejected with HTTP {status} "
+            f"::error::Creating a draft Release in {repo} was rejected with HTTP {status} "
             f"({_message(body)}){_hint_headers(headers)}. {fix}",
             out,
         )
         return 1
     if status != 201:
         _emit(
-            f"::error::Write probe (create refs/heads/{probe}) returned unexpected HTTP {status} "
+            f"::error::Draft Release probe (tag {probe_tag}) returned unexpected HTTP {status} "
             f"({_message(body)}){_hint_headers(headers)}.",
             out,
         )
         return 1
 
-    # Clean up the probe branch; failure to clean is reported but not fatal.
+    release_id = _json(body).get("id")
+    if not release_id:
+        _emit("::error::Draft Release probe succeeded but returned no release id.", out)
+        return 1
+
+    # Clean up the draft Release; failure to clean is reported but not fatal.
     del_status, del_headers, del_body = http(
-        "DELETE", f"{API}/repos/{repo}/git/refs/heads/{probe}", token
+        "DELETE", f"{API}/repos/{repo}/releases/{release_id}", token
     )
     if del_status == 204:
-        _emit(f"Write probe: OK (temporary branch {probe} created and removed)", out)
+        _emit(
+            f"Release write access: OK (draft Release {probe_tag} created and deleted)",
+            out,
+        )
     else:
         _emit(
-            f"::warning::Write probe branch {probe} could not be removed "
+            f"::warning::Probe draft Release {probe_tag} (id {release_id}) could not be deleted "
             f"(HTTP {del_status}: {_message(del_body)}{_hint_headers(del_headers)}); "
             "delete it manually.",
             out,

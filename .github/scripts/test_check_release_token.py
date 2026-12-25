@@ -42,13 +42,8 @@ def base_routes():
             '{"private": true, "default_branch": "main"}',
         ),
         ("GET", f"/repos/{REPO}/releases?per_page=1"): (200, {}, "[]"),
-        ("GET", f"/repos/{REPO}/git/ref/heads/main"): (
-            200,
-            {},
-            '{"object": {"sha": "deadbeef"}}',
-        ),
-        ("POST", f"/repos/{REPO}/git/refs"): (201, {}, "{}"),
-        ("DELETE", f"/repos/{REPO}/git/refs/heads/ci-token-probe-42"): (204, {}, ""),
+        ("POST", f"/repos/{REPO}/releases"): (201, {}, '{"id": 777}'),
+        ("DELETE", f"/repos/{REPO}/releases/777"): (204, {}, ""),
     }
 
 
@@ -64,15 +59,17 @@ class CheckReleaseTokenTest(unittest.TestCase):
         self.assertEqual(rc, 0)
         self.assertIn("fine-grained PAT", out)
         self.assertIn("Release read access: OK", out)
-        self.assertIn("temporary branch ci-token-probe-42 created and removed", out)
+        self.assertIn(
+            "draft Release ci-token-probe-42 created and deleted", out
+        )
         self.assertIn("BRANDING_RELEASE_TOKEN is ready", out)
         self.assertNotIn(TOKEN, out)
         methods = [c[0] for c in calls]
-        self.assertEqual(methods, ["GET", "GET", "GET", "POST", "DELETE"])
+        self.assertEqual(methods, ["GET", "GET", "POST", "DELETE"])
 
     def test_read_only_token_is_diagnosed(self):
         routes = base_routes()
-        routes[("POST", f"/repos/{REPO}/git/refs")] = (
+        routes[("POST", f"/repos/{REPO}/releases")] = (
             403,
             {"x-accepted-github-permissions": "contents=write"},
             '{"message": "Resource not accessible by personal access token"}',
@@ -125,7 +122,7 @@ class CheckReleaseTokenTest(unittest.TestCase):
 
     def test_cleanup_failure_warns_but_still_passes(self):
         routes = base_routes()
-        routes[("DELETE", f"/repos/{REPO}/git/refs/heads/ci-token-probe-42")] = (
+        routes[("DELETE", f"/repos/{REPO}/releases/777")] = (
             500,
             {},
             '{"message": "boom"}',

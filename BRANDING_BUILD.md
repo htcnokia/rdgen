@@ -39,7 +39,7 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 
 ## 2. 构建步骤（`generator-windows.yml`）
 
-0. **`preflight`**（复用 `validate-branding.yml`，约 1 分钟）：在耗时 20+ 分钟的 Windows 构建开始前，先验证 `BRANDING_REPO_DEPLOY_KEY` 能检出品牌仓库、`branding.json` 能通过校验，以及 `BRANDING_RELEASE_TOKEN` 对 `htcnokia/rdgen-branding` 具备读写权限（`check_release_token.py` 会创建一个临时 `ci-token-probe-*` 分支随即删除，以此实测 Contents 写权限）。任一项失败都会立即给出可操作报错并跳过 Windows 构建。
+0. **`preflight`**（复用 `validate-branding.yml`，约 1 分钟）：在耗时 20+ 分钟的 Windows 构建开始前，先验证 `BRANDING_REPO_DEPLOY_KEY` 能检出品牌仓库、`branding.json` 能通过校验，以及 `BRANDING_RELEASE_TOKEN` 对 `htcnokia/rdgen-branding` 具备读写权限（`check_release_token.py` 创建一个 `draft: true` 的临时 Release `ci-token-probe-*` 随即删除，直接实测发布步骤所需的 Contents 写权限；草稿不会产生 tag 或公开可见内容）。任一项失败都会立即给出可操作报错，所有后续 job 均被跳过。
 1. **`generate-bridge`**（复用 `bridge.yml`，ubuntu）：签出 RustDesk 源码，生成 flutter-rust-bridge 绑定并上传 `bridge-artifact`。
 2. **`build-RustDeskTempTopMostWindow`**（复用 `third-party-RustDeskTempTopMostWindow.yml`，windows-2022）：
    检出品牌仓库 → `load-branding` → 编译 `WindowInjection.dll`（仅当品牌仓库提供 `assets/privacy.png` 时替换隐私屏背景）→ 上传 `topmostwindow-artifacts`。
