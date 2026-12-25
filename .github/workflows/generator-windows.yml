@@ -60,11 +60,13 @@ jobs:
     secrets: inherit
 
   generate-bridge:
+    needs: [preflight]
     uses: ./.github/workflows/bridge.yml
     with:
       version: ${{ inputs.version }}
 
   build-RustDeskTempTopMostWindow:
+    needs: [preflight]
     uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
     with:
       rustdesk-version: ${{ inputs.version }}
