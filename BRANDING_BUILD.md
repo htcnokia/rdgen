@@ -39,6 +39,7 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 
 ## 2. 构建步骤（`generator-windows.yml`）
 
+0. **`preflight`**（复用 `validate-branding.yml`，约 1 分钟）：在耗时 20+ 分钟的 Windows 构建开始前，先验证 `BRANDING_REPO_DEPLOY_KEY` 能检出品牌仓库、`branding.json` 能通过校验，以及 `BRANDING_RELEASE_TOKEN` 对 `htcnokia/rdgen-branding` 具备读写权限（`check_release_token.py` 会创建一个临时 `ci-token-probe-*` 分支随即删除，以此实测 Contents 写权限）。任一项失败都会立即给出可操作报错并跳过 Windows 构建。
 1. **`generate-bridge`**（复用 `bridge.yml`，ubuntu）：签出 RustDesk 源码，生成 flutter-rust-bridge 绑定并上传 `bridge-artifact`。
 2. **`build-RustDeskTempTopMostWindow`**（复用 `third-party-RustDeskTempTopMostWindow.yml`，windows-2022）：
    检出品牌仓库 → `load-branding` → 编译 `WindowInjection.dll`（仅当品牌仓库提供 `assets/privacy.png` 时替换隐私屏背景）→ 上传 `topmostwindow-artifacts`。
@@ -61,6 +62,12 @@ htcnokia/rdgen-branding (private)                htcnokia/rdgen (public)
 - **Package outputs and checksums**：收集 `./dist/<filename>.exe`（自解压便携版）与 `./dist/<filename>.msi`，生成 `SHA256SUMS.txt` 并打印。
 - **Require private release token**：若 Secret `BRANDING_RELEASE_TOKEN` 未配置，立即报错终止，避免编译完成后才失败。
 - **Publish client to private branding repository Release**：用 `gh release create/upload`（`GH_TOKEN` 为该 PAT）把 `dist/*` 发布到 `htcnokia/rdgen-branding` 的 Release；tag 为 `release_tag`，留空时自动用 `build-<version>-<run_number>`；同名 tag 已存在则 `--clobber` 覆盖上传。
+
+> 排错：若发布步骤报 `HTTP 403: Resource not accessible by personal access token (https://api.github.com/repos/htcnokia/rdgen-branding/releases)`，
+> 说明 `BRANDING_RELEASE_TOKEN` 是一个有效但权限不足的细粒度 PAT（编译和品牌配置均正常）。请直接运行
+> `Validate Branding` 工作流，其中 `validate-release-token` job 会给出精确分类：
+> 401 = PAT 失效/过期；404 = 该 PAT 的 Repository access 未勾选 `htcnokia/rdgen-branding`；
+> 写探针 403 = 该 PAT 只有只读权限，需要把 Repository permissions → Contents 改为 **Read and write**（classic PAT 则需要 `repo` scope）。
 
 下载位置：`https://github.com/htcnokia/rdgen-branding/releases`（需登录有该私有仓库访问权限的账号；匿名访问返回 404）。
 公开仓库 `htcnokia/rdgen` 不再上传客户端 Artifact，也不创建 Release；job 权限已降为 `contents: read`。

@@ -50,6 +50,15 @@ env:
 
 
 jobs:
+  # Fast gate (~1 min) so a broken deploy key, branding repo or release PAT fails
+  # before the 20+ minute Windows build starts.
+  preflight:
+    name: Preflight (branding + release token)
+    uses: ./.github/workflows/validate-branding.yml
+    with:
+      branding_ref: ${{ inputs.branding_ref }}
+    secrets: inherit
+
   generate-bridge:
     uses: ./.github/workflows/bridge.yml
     with:
@@ -71,7 +80,7 @@ jobs:
 
   build-for-windows-flutter:
     name: Build Windows
-    needs: [build-RustDeskTempTopMostWindow, generate-bridge]
+    needs: [preflight, build-RustDeskTempTopMostWindow, generate-bridge]
     runs-on: ${{ matrix.job.os }}
     permissions:
       contents: read # releases are published to the private branding repo with BRANDING_RELEASE_TOKEN

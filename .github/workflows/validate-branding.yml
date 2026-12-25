@@ -54,6 +54,26 @@ jobs:
       - name: Run load-branding unit tests
         run: python3 .github/scripts/test_load_branding.py
 
+  validate-release-token:
+    name: Validate release token (ubuntu)
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    env:
+      # Same secret the Windows publish step uses; diagnosed without being printed.
+      BRANDING_RELEASE_TOKEN: ${{ secrets.BRANDING_RELEASE_TOKEN }}
+    steps:
+      - name: Checkout generator tooling (token check script and tests)
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Run release-token checker unit tests
+        run: python3 .github/scripts/test_check_release_token.py
+
+      - name: Check BRANDING_RELEASE_TOKEN can read and write the branding repository
+        run: python3 .github/scripts/check_release_token.py
+
   validate-windows:
     name: Validate branding (windows)
     runs-on: windows-2022
